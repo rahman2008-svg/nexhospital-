@@ -63,6 +63,7 @@ fun AppContent(viewModel: HospitalViewModel) {
                     is Screen.Reports -> ReportsScreen(viewModel)
                     is Screen.StaffManagement -> StaffManagementScreen(viewModel)
                     is Screen.Settings -> SettingsScreen(viewModel)
+                    is Screen.Calendar -> CalendarScreen(viewModel)
                 }
             }
         }
@@ -914,13 +915,30 @@ fun MainDashboardScreen(viewModel: HospitalViewModel) {
                 shape = RoundedCornerShape(28.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = viewModel.trans("📅 জুলাই ২০২৬ ক্যালেন্ডার", "📅 July 2026 Calendar"),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E293B),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.navigateTo(Screen.Calendar) }
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = viewModel.trans("📅 জুলাই ২০২৬ ক্যালেন্ডার", "📅 July 2026 Calendar"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = viewModel.trans("সব দেখুন", "View All"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TealPrimary
+                            )
+                            Icon(Icons.Default.ChevronRight, null, tint = TealPrimary, modifier = Modifier.size(18.dp))
+                        }
+                    }
                     
                     // Week Days
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
@@ -1825,7 +1843,7 @@ fun AddEditPatientScreen(viewModel: HospitalViewModel, existingPatient: PatientE
     var weight by remember { mutableStateOf(existingPatient?.weight ?: "") }
 
     // Admission Details
-    var admissionDate by remember { mutableStateOf(existingPatient?.admissionDate ?: "15 July 2026") }
+    var admissionDate by remember { mutableStateOf(existingPatient?.admissionDate ?: viewModel.selectedDate.value) }
     var admissionTime by remember { mutableStateOf(existingPatient?.admissionTime ?: "8:30 AM") }
 
     Scaffold(

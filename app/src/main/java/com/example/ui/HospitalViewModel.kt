@@ -22,6 +22,7 @@ sealed class Screen {
     object Reports : Screen()
     object StaffManagement : Screen()
     object Settings : Screen()
+    object Calendar : Screen()
 }
 
 class HospitalViewModel(application: Application) : AndroidViewModel(application) {

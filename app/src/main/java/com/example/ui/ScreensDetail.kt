@@ -21,6 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import com.example.data.*
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
@@ -1990,5 +1993,1230 @@ fun SettingsScreen(viewModel: HospitalViewModel) {
                 }
             }
         }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Advanced Bento-Styled Hospital Calendar Screen
+// -----------------------------------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun CalendarScreen(viewModel: HospitalViewModel) {
+    val patients by viewModel.allPatients.collectAsState()
+    val selectedDateStr by viewModel.selectedDate.collectAsState()
+    val language by viewModel.languageMode.collectAsState()
+
+    val currentCalendar = Calendar.getInstance()
+    var selectedYear by remember { mutableStateOf(currentCalendar.get(Calendar.YEAR)) }
+    var selectedMonth by remember { mutableStateOf(currentCalendar.get(Calendar.MONTH)) } // 0-Indexed
+
+    // Search and Filter States within Calendar
+    var calSearchQuery by remember { mutableStateOf("") }
+    var calFilter by remember { mutableStateOf("All") } // All, Admitted, Discharged, Holidays
+
+    // Dialog States for PDF/Print
+    var showReportDialog by remember { mutableStateOf(false) }
+    var reportDialogType by remember { mutableStateOf("PDF") } // "PDF" or "Print"
+    var reportTargetScope by remember { mutableStateOf("Day") } // "Day" or "Month"
+
+    // Sync state if selectedDateStr changes globally
+    LaunchedEffect(selectedDateStr) {
+        val parts = selectedDateStr.split(" ")
+        if (parts.size >= 3) {
+            val yearVal = parts[2].toIntOrNull()
+            if (yearVal != null && yearVal in 2020..2070) {
+                selectedYear = yearVal
+            }
+            val monthName = parts[1].lowercase()
+            val monthVal = when {
+                monthName.contains("jan") || monthName.contains("জানু") -> 0
+                monthName.contains("feb") || monthName.contains("ফেব্রু") -> 1
+                monthName.contains("mar") || monthName.contains("মার্চ") -> 2
+                monthName.contains("apr") || monthName.contains("এপ্রিল") -> 3
+                monthName.contains("may") || monthName.contains("মে") -> 4
+                monthName.contains("jun") || monthName.contains("জুন") -> 5
+                monthName.contains("jul") || monthName.contains("জুলাই") -> 6
+                monthName.contains("aug") || monthName.contains("আগস্ট") -> 7
+                monthName.contains("sep") || monthName.contains("সেপ্টে") -> 8
+                monthName.contains("oct") || monthName.contains("অক্টো") -> 9
+                monthName.contains("nov") || monthName.contains("নভে") -> 10
+                monthName.contains("dec") || monthName.contains("ডিসে") -> 11
+                else -> 6
+            }
+            selectedMonth = monthVal
+        }
+    }
+
+    val monthsEng = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+    val monthsBng = listOf("জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর")
+    val currentMonthName = if (language == "Bangla") monthsBng[selectedMonth] else monthsEng[selectedMonth]
+
+    val yearsList = (2020..2070).toList()
+
+    // Calculate Days and Start Offset
+    val helperCalendar = Calendar.getInstance()
+    helperCalendar.set(Calendar.YEAR, selectedYear)
+    helperCalendar.set(Calendar.MONTH, selectedMonth)
+    helperCalendar.set(Calendar.DAY_OF_MONTH, 1)
+    val firstDayOfWeek = helperCalendar.get(Calendar.DAY_OF_WEEK) // 1=Sunday, 2=Monday, ..., 7=Saturday
+    val startOffset = firstDayOfWeek - 1 // 0=Sunday, 1=Monday, ..., 6=Saturday
+    val daysInMonth = helperCalendar.getActualMaximum(Calendar.DAY_OF_MONTH)
+
+    // Check Government Holidays for Bangladesh
+    fun getGovHoliday(day: Int, monthIdx: Int): String? {
+        return when {
+            day == 21 && monthIdx == 1 -> viewModel.trans("ভাষা শহীদ দিবস", "Language Martyrs Day")
+            day == 17 && monthIdx == 2 -> viewModel.trans("বঙ্গবন্ধুর জন্মদিন", "Mujibur Rahman Birthday")
+            day == 26 && monthIdx == 2 -> viewModel.trans("স্বাধীনতা দিবস", "Independence Day")
+            day == 14 && monthIdx == 3 -> viewModel.trans("পহেলা বৈশাখ", "Bengali New Year")
+            day == 1 && monthIdx == 4 -> viewModel.trans("মে দিবস", "May Day")
+            day == 15 && monthIdx == 7 -> viewModel.trans("জাতীয় শোক দিবস", "National Mourning Day")
+            day == 16 && monthIdx == 11 -> viewModel.trans("বিজয় দিবস", "Victory Day")
+            day == 25 && monthIdx == 11 -> viewModel.trans("বড় দিন", "Christmas Day")
+            else -> null
+        }
+    }
+
+    // Statistics for the Selected Month
+    val monthAdmissions = patients.filter {
+        val parts = it.admissionDate.split(" ")
+        parts.size >= 3 && parts[1] == monthsEng[selectedMonth] && parts[2] == selectedYear.toString()
+    }
+    val monthDischarges = patients.filter {
+        val discDate = it.dischargeDate ?: ""
+        val parts = discDate.split(" ")
+        parts.size >= 3 && parts[1] == monthsEng[selectedMonth] && parts[2] == selectedYear.toString()
+    }
+
+    val totalAdmittedInMonth = monthAdmissions.size
+    val totalDischargedInMonth = monthDischarges.size
+    val avgDailyAdmissions = if (daysInMonth > 0) String.format(Locale.US, "%.1f", totalAdmittedInMonth.toDouble() / daysInMonth) else "0.0"
+
+    // Peak and Lowest Admissions days
+    val dailyAdmissionsCount = (1..daysInMonth).associateWith { d ->
+        val dateStr = "$d ${monthsEng[selectedMonth]} $selectedYear"
+        patients.count { it.admissionDate == dateStr }
+    }
+    val peakAdmissionsDay = dailyAdmissionsCount.maxByOrNull { it.value }?.takeIf { it.value > 0 }
+    val lowestAdmissionsDay = dailyAdmissionsCount.filter { it.value > 0 }.minByOrNull { it.value }
+
+    val selectedDayNum = selectedDateStr.split(" ").firstOrNull() ?: ""
+    val holidayToday = selectedDayNum.toIntOrNull()?.let { getGovHoliday(it, selectedMonth) }
+
+    // Day patients loaded
+    val dayPatients = patients.filter {
+        it.admissionDate == selectedDateStr ||
+        it.dischargeDate == selectedDateStr ||
+        it.followUpDate == selectedDateStr
+    }
+
+    val countAdmittedToday = patients.count { it.admissionDate == selectedDateStr && it.status != "Discharged" }
+    val countDischargedToday = patients.count { it.dischargeDate == selectedDateStr && it.status == "Discharged" }
+    val countFollowUpToday = patients.count { it.followUpDate == selectedDateStr }
+
+    Scaffold(
+        topBar = {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp),
+                color = Color.White,
+                shadowElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { viewModel.navigateTo(Screen.Dashboard) }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = TealPrimary)
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = viewModel.trans("📅 মেগা ক্যালেন্ডার", "📅 Advanced Calendar"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp,
+                                color = Color(0xFF1E293B)
+                            )
+                        }
+
+                        // Today Button
+                        Button(
+                            onClick = {
+                                val today = Calendar.getInstance()
+                                selectedYear = today.get(Calendar.YEAR)
+                                selectedMonth = today.get(Calendar.MONTH)
+                                val todayDay = today.get(Calendar.DAY_OF_MONTH)
+                                viewModel.selectedDate.value = "$todayDay ${monthsEng[selectedMonth]} $selectedYear"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TealPrimary.copy(alpha = 0.12f), contentColor = TealPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Icon(Icons.Default.Today, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(viewModel.trans("আজকের দিন", "Today"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Month & Year Selector Dropdowns / Buttons Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Previous Month Button
+                        IconButton(
+                            onClick = {
+                                if (selectedMonth == 0) {
+                                    if (selectedYear > 2020) {
+                                        selectedYear--
+                                        selectedMonth = 11
+                                    }
+                                } else {
+                                    selectedMonth--
+                                }
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Color(0xFFF1F5F9), CircleShape)
+                        ) {
+                            Icon(Icons.Default.ChevronLeft, "Previous Month", tint = Color(0xFF475569))
+                        }
+
+                        // Month Dropdown Trigger
+                        var showMonthMenu by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.weight(1.2f)) {
+                            OutlinedCard(
+                                onClick = { showMonthMenu = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                modifier = Modifier.fillMaxWidth().height(42.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(currentMonthName, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E293B))
+                                    Icon(Icons.Default.ArrowDropDown, null, tint = Color(0xFF64748B), modifier = Modifier.size(20.dp))
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showMonthMenu,
+                                onDismissRequest = { showMonthMenu = false },
+                                modifier = Modifier.fillMaxHeight(0.4f)
+                            ) {
+                                val monthLabels = if (language == "Bangla") monthsBng else monthsEng
+                                monthLabels.forEachIndexed { index, label ->
+                                    DropdownMenuItem(
+                                        text = { Text(label, fontWeight = if (selectedMonth == index) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            selectedMonth = index
+                                            showMonthMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Year Dropdown Trigger
+                        var showYearMenu by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedCard(
+                                onClick = { showYearMenu = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                modifier = Modifier.fillMaxWidth().height(42.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(selectedYear.toString(), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E293B))
+                                    Icon(Icons.Default.ArrowDropDown, null, tint = Color(0xFF64748B), modifier = Modifier.size(20.dp))
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showYearMenu,
+                                onDismissRequest = { showYearMenu = false },
+                                modifier = Modifier.fillMaxHeight(0.4f)
+                            ) {
+                                yearsList.forEach { y ->
+                                    DropdownMenuItem(
+                                        text = { Text(y.toString(), fontWeight = if (selectedYear == y) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            selectedYear = y
+                                            showYearMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // Next Month Button
+                        IconButton(
+                            onClick = {
+                                if (selectedMonth == 11) {
+                                    if (selectedYear < 2070) {
+                                        selectedYear++
+                                        selectedMonth = 0
+                                    }
+                                } else {
+                                    selectedMonth++
+                                }
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Color(0xFFF1F5F9), CircleShape)
+                        ) {
+                            Icon(Icons.Default.ChevronRight, "Next Month", tint = Color(0xFF475569))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Bento Search & Filter row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Search Outlined Box
+                        Card(
+                            modifier = Modifier.weight(1.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC)),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Search, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                OutlinedTextField(
+                                    value = calSearchQuery,
+                                    onValueChange = { calSearchQuery = it },
+                                    placeholder = { Text(viewModel.trans("রোগী অনুসন্ধান...", "Search Patient..."), fontSize = 12.sp) },
+                                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color.Transparent,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent
+                                    ),
+                                    singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                                )
+                            }
+                        }
+
+                        // Filter Button Menu
+                        var showFilterMenu by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { showFilterMenu = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.fillMaxWidth().height(38.dp)
+                            ) {
+                                Icon(Icons.Default.FilterList, null, modifier = Modifier.size(14.dp), tint = TealPrimary)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = when(calFilter) {
+                                        "High Admissions" -> viewModel.trans("বেশি ভর্তি", "High Adm")
+                                        "High Discharges" -> viewModel.trans("বেশি ছুটি", "High Disc")
+                                        "Holidays" -> viewModel.trans("ছুটির দিন", "Holidays")
+                                        else -> viewModel.trans("সব ফিল্টার", "All Days")
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF334155)
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showFilterMenu,
+                                onDismissRequest = { showFilterMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(viewModel.trans("সব দিন (Default)", "All Days")) },
+                                    onClick = { calFilter = "All"; showFilterMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(viewModel.trans("বেশি ভর্তি দিন (>১ জন)", "High Admission (>1)")) },
+                                    onClick = { calFilter = "High Admissions"; showFilterMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(viewModel.trans("বেশি ছুটি দিন (>১ জন)", "High Discharge (>1)")) },
+                                    onClick = { calFilter = "High Discharges"; showFilterMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(viewModel.trans("সরকারি ছুটির দিন", "Govt Holidays")) },
+                                    onClick = { calFilter = "Holidays"; showFilterMenu = false }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            BentoBottomNavigation(
+                currentScreen = Screen.Calendar,
+                onNavigate = { viewModel.navigateTo(it) },
+                viewModel = viewModel
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFF7F9FC)) // Soft Bento background
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Calendar Grid Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    // Week Day Headings
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        val weekdays = if (language == "Bangla") {
+                            listOf("রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি")
+                        } else {
+                            listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+                        }
+                        weekdays.forEach { wd ->
+                            Text(
+                                text = wd,
+                                fontWeight = FontWeight.Bold,
+                                color = TealPrimary,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Divider(color = Color(0xFFF1F5F9), thickness = 1.dp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Days Grid
+                    var dayCounter = 1
+                    for (week in 0..5) {
+                        if (dayCounter > daysInMonth) break
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceAround
+                        ) {
+                            for (dayOfWeek in 0..6) {
+                                val cellIdx = week * 7 + dayOfWeek
+                                if (cellIdx < startOffset || dayCounter > daysInMonth) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                } else {
+                                    val currentDayVal = dayCounter
+                                    val dateStr = "$currentDayVal ${monthsEng[selectedMonth]} $selectedYear"
+                                    val isSelected = dateStr == selectedDateStr
+
+                                    // Compute Metrics for currentDay
+                                    val dayAdmitted = patients.count { it.admissionDate == dateStr && it.status != "Discharged" }
+                                    val dayDischarged = patients.count { it.dischargeDate == dateStr && it.status == "Discharged" }
+                                    val dayFollowUp = patients.count { it.followUpDate == dateStr }
+
+                                    // Is government holiday
+                                    val holidayName = getGovHoliday(currentDayVal, selectedMonth)
+                                    val isHoliday = holidayName != null
+
+                                    // Check Today
+                                    val checkTodayCal = Calendar.getInstance()
+                                    val isToday = checkTodayCal.get(Calendar.YEAR) == selectedYear &&
+                                                  checkTodayCal.get(Calendar.MONTH) == selectedMonth &&
+                                                  checkTodayCal.get(Calendar.DAY_OF_MONTH) == currentDayVal
+
+                                    // Apply Filters
+                                    val matchesFilter = when (calFilter) {
+                                        "High Admissions" -> dayAdmitted > 1
+                                        "High Discharges" -> dayDischarged > 1
+                                        "Holidays" -> isHoliday
+                                        else -> true
+                                    }
+
+                                    // Apply Search (highlight dates containing search patients)
+                                    val matchesSearch = if (calSearchQuery.trim().isEmpty()) true else {
+                                        patients.any {
+                                            (it.admissionDate == dateStr || it.dischargeDate == dateStr || it.followUpDate == dateStr) &&
+                                            (it.name.contains(calSearchQuery, ignoreCase = true) ||
+                                             it.mobile.contains(calSearchQuery) ||
+                                             it.diseaseName.contains(calSearchQuery, ignoreCase = true) ||
+                                             it.doctorName.contains(calSearchQuery, ignoreCase = true))
+                                        }
+                                    }
+
+                                    // Heatmap Pastel Background Colors based on Occupancy (admission count)
+                                    // 🟢 1–10: Light Green (0xFFDCFCE7)
+                                    // 🟡 11–25: Light Yellow (0xFFFEF9C3)
+                                    // 🟠 26–50: Light Orange (0xFFFFEDD5)
+                                    // 🔴 50+: Light Red (0xFFFEE2E2)
+                                    val cellBgColor = when {
+                                        isSelected -> TealPrimary
+                                        !matchesFilter || !matchesSearch -> Color(0xFFF8FAFC).copy(alpha = 0.5f)
+                                        dayAdmitted in 1..10 -> Color(0xFFDCFCE7)
+                                        dayAdmitted in 11..25 -> Color(0xFFFEF9C3)
+                                        dayAdmitted in 26..50 -> Color(0xFFFFEDD5)
+                                        dayAdmitted > 50 -> Color(0xFFFEE2E2)
+                                        isHoliday -> Color(0xFFFFF1F2) // Pinkish background for holidays
+                                        else -> Color.Transparent
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(0.85f)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cellBgColor)
+                                            .border(
+                                                border = if (isToday) BorderStroke(2.dp, Color(0xFF2563EB)) // Today blue border
+                                                         else if (isSelected) BorderStroke(0.dp, Color.Transparent)
+                                                         else BorderStroke(1.dp, Color(0xFFF1F5F9)),
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                viewModel.selectedDate.value = dateStr
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxSize().padding(vertical = 4.dp, horizontal = 2.dp)
+                                        ) {
+                                            // Day Number & Holiday indicator
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = currentDayVal.toString(),
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelected) Color.White
+                                                            else if (isHoliday) Color(0xFFE11D48) // Red number for holiday
+                                                            else Color(0xFF1E293B)
+                                                )
+                                                if (isHoliday) {
+                                                    Text(
+                                                        text = "*",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSelected) Color.White else Color(0xFFE11D48)
+                                                    )
+                                                }
+                                            }
+
+                                            // Small micro-stats inside the cell
+                                            if (dayAdmitted > 0 || dayDischarged > 0 || dayFollowUp > 0) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                                ) {
+                                                    if (dayAdmitted > 0) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.Center,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(if (isSelected) Color.White.copy(alpha = 0.25f) else StatusAdmitted.copy(alpha = 0.15f))
+                                                                .padding(horizontal = 2.dp)
+                                                        ) {
+                                                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(if (isSelected) Color.White else StatusAdmitted))
+                                                            Spacer(modifier = Modifier.width(2.dp))
+                                                            Text(
+                                                                text = dayAdmitted.toString(),
+                                                                fontSize = 8.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isSelected) Color.White else Color(0xFF065F46)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (dayDischarged > 0) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.Center,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(if (isSelected) Color.White.copy(alpha = 0.25f) else StatusDischarged.copy(alpha = 0.15f))
+                                                                .padding(horizontal = 2.dp)
+                                                        ) {
+                                                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(if (isSelected) Color.White else StatusDischarged))
+                                                            Spacer(modifier = Modifier.width(2.dp))
+                                                            Text(
+                                                                text = dayDischarged.toString(),
+                                                                fontSize = 8.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isSelected) Color.White else Color(0xFF1E40AF)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                            }
+                                        }
+                                    }
+                                    dayCounter++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Interactive Day Activity Actions Panel
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    // Title and Header info
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "${viewModel.trans("তারিখের কার্যক্রম", "Date Action Panel")}: $selectedDateStr",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1E293B)
+                            )
+                            if (holidayToday != null) {
+                                Text(
+                                    text = "🎉 $holidayToday (${viewModel.trans("সরকারি ছুটি", "Govt Holiday")})",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFE11D48),
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+
+                        // Day Stats Badge
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // Admissions badge
+                            Text(
+                                text = "🟢 $countAdmittedToday",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF047857),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFD1FAE5))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            // Discharges badge
+                            Text(
+                                text = "🔵 $countDischargedToday",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1D4ED8),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFDBEAFE))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Divider(color = Color(0xFFF1F5F9))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Quick Actions List (Buttons)
+                    Text(
+                        text = viewModel.trans("⚡ কুইক অ্যাকশন (Quick Actions)", "⚡ Quick Actions"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF64748B),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // ➕ নতুন রোগী ভর্তি
+                        InputChip(
+                            selected = false,
+                            onClick = { viewModel.navigateTo(Screen.AddPatient) },
+                            label = { Text(viewModel.trans("➕ ভর্তি", "➕ Admit")) },
+                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp)) }
+                        )
+
+                        // 📋 রোগীর তালিকা
+                        InputChip(
+                            selected = false,
+                            onClick = { viewModel.navigateTo(Screen.PatientList) },
+                            label = { Text(viewModel.trans("📋 তালিকা", "📋 Patients")) },
+                            leadingIcon = { Icon(Icons.Default.Group, null, modifier = Modifier.size(14.dp)) }
+                        )
+
+                        // 🏥 ভর্তি রিপোর্ট
+                        InputChip(
+                            selected = false,
+                            onClick = {
+                                reportDialogType = "PDF"
+                                reportTargetScope = "Day"
+                                showReportDialog = true
+                            },
+                            label = { Text(viewModel.trans("🏥 ভর্তি রিপোর্ট", "🏥 Admission Report")) },
+                            leadingIcon = { Icon(Icons.Default.LocalHospital, null, modifier = Modifier.size(14.dp)) }
+                        )
+
+                        // 🚪 ডিসচার্জ রিপোর্ট
+                        InputChip(
+                            selected = false,
+                            onClick = {
+                                reportDialogType = "Print"
+                                reportTargetScope = "Day"
+                                showReportDialog = true
+                            },
+                            label = { Text(viewModel.trans("🚪 ডিসচার্জ রিপোর্ট", "🚪 Discharge Report")) },
+                            leadingIcon = { Icon(Icons.Default.ExitToApp, null, modifier = Modifier.size(14.dp)) }
+                        )
+
+                        // 📄 PDF Export
+                        InputChip(
+                            selected = false,
+                            onClick = {
+                                reportDialogType = "PDF"
+                                reportTargetScope = "Month"
+                                showReportDialog = true
+                            },
+                            label = { Text(viewModel.trans("📄 PDF এক্সপোর্ট (মাস)", "📄 PDF Monthly")) },
+                            leadingIcon = { Icon(Icons.Default.PictureAsPdf, null, modifier = Modifier.size(14.dp)) }
+                        )
+
+                        // 🖨️ Print
+                        InputChip(
+                            selected = false,
+                            onClick = {
+                                reportDialogType = "Print"
+                                reportTargetScope = "Month"
+                                showReportDialog = true
+                            },
+                            label = { Text(viewModel.trans("🖨️ প্রিন্ট (মাস)", "🖨️ Print Monthly")) },
+                            leadingIcon = { Icon(Icons.Default.Print, null, modifier = Modifier.size(14.dp)) }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Divider(color = Color(0xFFF1F5F9))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Day Patients Activities List
+                    Text(
+                        text = viewModel.trans("📋 রোগীর তালিকা ও কার্যক্রম:", "📋 Patients Active & Activities:"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF64748B),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    if (dayPatients.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF8FAFC), RoundedCornerShape(12.dp))
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.HourglassEmpty, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(28.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = viewModel.trans("এই তারিখে কোনো রোগীর কার্যক্রম পাওয়া যায়নি।", "No patient activities found for this date."),
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF94A3B8),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            dayPatients.take(5).forEach { patient ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFFF8FAFC))
+                                        .border(1.dp, Color(0xFFF1F5F9), RoundedCornerShape(14.dp))
+                                        .clickable { viewModel.selectPatient(patient) }
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        // Patient Icon/Badge
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (patient.status == "Discharged") Color(0xFFEFF6FF)
+                                                    else Color(0xFFECFDF5)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (patient.status == "Discharged") Icons.Default.ExitToApp else Icons.Default.Person,
+                                                contentDescription = null,
+                                                tint = if (patient.status == "Discharged") Color(0xFF2563EB) else Color(0xFF059669),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.width(10.dp))
+
+                                        Column {
+                                            Text(patient.name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF1E293B))
+                                            Text(
+                                                text = "${viewModel.trans("রোগ:", "Disease:")} ${patient.diseaseName} | ${viewModel.trans("ডাক্তার:", "Dr:")} ${patient.doctorName}",
+                                                fontSize = 11.sp,
+                                                color = Color(0xFF64748B)
+                                            )
+                                        }
+                                    }
+
+                                    // Action status badge
+                                    Text(
+                                        text = if (patient.dischargeDate == selectedDateStr) viewModel.trans("ডিসচার্জ", "Discharged")
+                                               else if (patient.followUpDate == selectedDateStr) viewModel.trans("ফলো-আপ", "Follow-Up")
+                                               else viewModel.trans("ভর্তি", "Admitted"),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (patient.dischargeDate == selectedDateStr) Color(0xFF1E40AF)
+                                                else if (patient.followUpDate == selectedDateStr) Color(0xFFB45309)
+                                                else Color(0xFF065F46),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (patient.dischargeDate == selectedDateStr) Color(0xFFDBEAFE)
+                                                else if (patient.followUpDate == selectedDateStr) Color(0xFFFEF3C7)
+                                                else Color(0xFFD1FAE5)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            if (dayPatients.size > 5) {
+                                TextButton(
+                                    onClick = { viewModel.navigateTo(Screen.PatientList) },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Text(
+                                        text = viewModel.trans("আরও ${dayPatients.size - 5} জন রোগী দেখুন", "View all other ${dayPatients.size - 5} patients"),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TealPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Monthly Summary Statistics Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${viewModel.trans("📊 মাসিক ক্যালেন্ডার রিপোর্টস", "📊 Monthly Summary")}: $currentMonthName $selectedYear",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                        Icon(Icons.Default.BarChart, null, tint = TealPrimary, modifier = Modifier.size(18.dp))
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Divider(color = Color(0xFFF1F5F9))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("এই মাসে মোট ভর্তি:", "Total Admissions in Month:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(totalAdmittedInMonth.toString(), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("এই মাসে মোট ছুটি (ডিসচার্জ):", "Total Discharges in Month:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(totalDischargedInMonth.toString(), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2563EB))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("গড় দৈনিক ভর্তি সংখ্যা:", "Avg. Daily Admissions:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(avgDailyAdmissions, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E293B))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("সর্বোচ্চ ভর্তি হওয়া দিন:", "Peak Admission Day:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(
+                                text = if (peakAdmissionsDay != null) "${peakAdmissionsDay.key} $currentMonthName (${peakAdmissionsDay.value} ${viewModel.trans("জন", "Patients")})"
+                                       else "N/A",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFDC2626)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("সর্বনিম্ন ভর্তি হওয়া দিন:", "Lowest Admission Day:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(
+                                text = if (lowestAdmissionsDay != null) "${lowestAdmissionsDay.key} $currentMonthName (${lowestAdmissionsDay.value} ${viewModel.trans("জন", "Patients")})"
+                                       else "N/A",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFD97706)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(viewModel.trans("বর্তমানে চিকিৎসাধীন মোট রোগী:", "Current Inpatients Active:"), fontSize = 13.sp, color = Color(0xFF64748B))
+                            Text(
+                                text = patients.count { it.status != "Discharged" }.toString() + " " + viewModel.trans("জন", "Patients"),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = TealPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modern High-Fidelity Mock PDF & Printing Report Preview Dialog
+    if (showReportDialog) {
+        AlertDialog(
+            onDismissRequest = { showReportDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.85f),
+            confirmButton = {
+                Button(
+                    onClick = { showReportDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = TealPrimary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (reportDialogType == "PDF") Icons.Default.Download else Icons.Default.Print,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (reportDialogType == "PDF") viewModel.trans("ডাউনলোড করুন", "Download PDF")
+                               else viewModel.trans("প্রিন্ট করুন", "Send to Printer")
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReportDialog = false }) {
+                    Text(viewModel.trans("বন্ধ করুন", "Cancel"))
+                }
+            },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (reportDialogType == "PDF") viewModel.trans("📄 PDF রিপোর্ট প্রিভিউ", "📄 PDF Report Preview")
+                               else viewModel.trans("🖨️ প্রিন্ট লেআউট প্রিভিউ", "🖨️ Print Layout Preview"),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF1E293B)
+                    )
+                    Icon(
+                        imageVector = if (reportDialogType == "PDF") Icons.Default.PictureAsPdf else Icons.Default.Print,
+                        contentDescription = null,
+                        tint = TealPrimary
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .background(Color(0xFFE2E8F0)) // Desk-like background for document sheet
+                        .padding(16.dp)
+                ) {
+                    // Modern A4 Sheet paper style
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wrapContentHeight()
+                            .shadow(8.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, Color(0xFFCBD5E1))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            // Header Section (Hospital Info)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1.5f)) {
+                                    Text(
+                                        text = "NEXVORA GENERAL HOSPITAL",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.sp,
+                                        color = TealPrimary
+                                    )
+                                    Text("License: LIC-2026-98765 | Ministry of Health", fontSize = 10.sp, color = Color(0xFF64748B))
+                                    Text("Dhanmondi, Dhaka | Phone: 01712345678", fontSize = 10.sp, color = Color(0xFF64748B))
+                                    Text("Email: info@nexhospital.com | www.nexhospital.com", fontSize = 10.sp, color = Color(0xFF64748B))
+                                }
+
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = if (reportTargetScope == "Day") "DAILY STATUS" else "MONTHLY STATISTICS",
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF1E293B)
+                                    )
+                                    Text("Date: ${selectedDateStr}", fontSize = 9.sp, color = Color(0xFF64748B))
+                                    Text("Report ID: REP-202607-0${(10..99).random()}", fontSize = 9.sp, color = Color(0xFF64748B))
+                                    Text("System: Android Client", fontSize = 8.sp, color = Color(0xFF94A3B8))
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Divider(color = Color(0xFF1E293B), thickness = 2.dp)
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            // Scope description
+                            Text(
+                                text = if (reportTargetScope == "Day") "REPORT FOR DATE: $selectedDateStr"
+                                       else "REPORT FOR MONTH: $currentMonthName $selectedYear",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF334155),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Stats Grid Table
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, Color(0xFFCBD5E1))
+                                    .background(Color(0xFFF8FAFC))
+                                    .padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceAround
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(viewModel.trans("মোট ভর্তি (Admitted)", "Admissions"), fontSize = 9.sp, color = Color(0xFF64748B))
+                                    Text(
+                                        text = if (reportTargetScope == "Day") countAdmittedToday.toString() else totalAdmittedInMonth.toString(),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color(0xFF047857)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(viewModel.trans("মোট ডিসচার্জ (Discharged)", "Discharges"), fontSize = 9.sp, color = Color(0xFF64748B))
+                                    Text(
+                                        text = if (reportTargetScope == "Day") countDischargedToday.toString() else totalDischargedInMonth.toString(),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color(0xFF1D4ED8)
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(viewModel.trans("মোট ফলো-আপ (Follow-up)", "Follow-Ups"), fontSize = 9.sp, color = Color(0xFF64748B))
+                                    Text(
+                                        text = if (reportTargetScope == "Day") countFollowUpToday.toString() else "N/A",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color(0xFFB45309)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(18.dp))
+
+                            // Patient details list table inside document
+                            Text(
+                                text = viewModel.trans("রোগীদের তালিকা (PATIENT RECORDS)", "PATIENT RECORDS IN SCOPE"),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF1E293B)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Table Headings
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF475569))
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                            ) {
+                                Text("ID/ADMISSION", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1f))
+                                Text("PATIENT NAME", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1f))
+                                Text("DISEASE", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(0.8f))
+                                Text("WARD/BED", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(0.8f))
+                                Text("STATUS", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(0.6f))
+                            }
+
+                            val scopePatients = if (reportTargetScope == "Day") {
+                                dayPatients
+                            } else {
+                                monthAdmissions + monthDischarges
+                            }
+
+                            if (scopePatients.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text("No patient records in this reporting period.", fontSize = 9.sp, color = Color(0xFF94A3B8))
+                                }
+                            } else {
+                                scopePatients.distinctBy { it.patientIdString }.take(15).forEachIndexed { index, pat ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(if (index % 2 == 0) Color.White else Color(0xFFF8FAFC))
+                                            .border(0.5.dp, Color(0xFFE2E8F0))
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pat.patientIdString, fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color(0xFF1E293B))
+                                            Text(pat.admissionNo, fontSize = 7.sp, color = Color(0xFF64748B))
+                                        }
+                                        Text(pat.name, fontSize = 8.sp, color = Color(0xFF1E293B), modifier = Modifier.weight(1f))
+                                        Text(pat.diseaseName, fontSize = 8.sp, color = Color(0xFF334155), modifier = Modifier.weight(0.8f))
+                                        Text("${pat.ward} / ${pat.bedNumber}", fontSize = 8.sp, color = Color(0xFF334155), modifier = Modifier.weight(0.8f))
+                                        Text(
+                                            text = pat.status,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 8.sp,
+                                            color = if (pat.status == "Discharged") Color(0xFF2563EB) else Color(0xFF059669),
+                                            modifier = Modifier.weight(0.6f)
+                                        )
+                                    }
+                                }
+                                if (scopePatients.size > 15) {
+                                    Text(
+                                        text = "... and ${scopePatients.size - 15} more records (truncated for preview page) ...",
+                                        fontSize = 8.sp,
+                                        color = Color(0xFF94A3B8),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(30.dp))
+
+                            // Signature Area
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(modifier = Modifier.width(100.dp).height(1.dp).background(Color(0xFF94A3B8)))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Prepared By (Admin)", fontSize = 8.sp, color = Color(0xFF64748B))
+                                }
+
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(modifier = Modifier.width(100.dp).height(1.dp).background(Color(0xFF94A3B8)))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Authorized Signature", fontSize = 8.sp, color = Color(0xFF64748B))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 }
